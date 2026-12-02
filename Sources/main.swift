@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageOnly
-        statusItem.button?.image = stackedImage(top: nil, bottom: nil)
+        statusItem.button?.image = stackedImage(top: nil, bottom: nil, twoLines: true)
         menu.delegate = self
         menu.showsStateColumn = false   // no checkmark column: everything sits closer to the edge
         statusItem.menu = menu
@@ -183,6 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             ("claude5h", "Claude · session (5h)", claude?.fiveHour?.utilization, claude?.fiveHour?.resetDate),
             ("claude7d", "Claude · week", claude?.sevenDay?.utilization, claude?.sevenDay?.resetDate),
         ]
+        for scoped in claude?.weeklyScoped ?? [] {
+            windows.append(("claude7d\(scoped.model)", "Claude · week · \(scoped.model)",
+                            scoped.window.utilization, scoped.window.resetDate))
+        }
         if let r = codex?.rateLimit {
             windows.append(("gpt5h", "ChatGPT · session (5h)", r.primaryWindow?.usedPercent, r.primaryWindow?.resetDate))
             windows.append(("gpt7d", "ChatGPT · week", r.secondaryWindow?.usedPercent, r.secondaryWindow?.resetDate))
@@ -239,9 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Claude 5‑hour window on top, ChatGPT 5‑hour window below. When Codex isn't
-    /// logged in at all, only the Claude number is shown (centred, larger).
-    private func stackedImage(top: Double?, bottom: Double?) -> NSImage {
+    /// Claude weekly (all models) on top, Claude weekly · Fable below. Accounts
+    /// without a Fable cap get the weekly number alone (centred, larger).
+    /// ChatGPT is shown only in the dropdown.
+    private func stackedImage(top: Double?, bottom: Double?, twoLines: Bool = true) -> NSImage {
         func line(_ v: Double?, size: CGFloat) -> NSAttributedString {
             let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
             let text = v.map { "\(Int($0.rounded()))%" } ?? "—"
@@ -249,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: col])
         }
         let img: NSImage
-        if codexLoggedIn {
+        if twoLines {
             let a = line(top, size: 9), b = line(bottom, size: 9)
             let w = max(a.size().width, b.size().width, 20)
             img = NSImage(size: NSSize(width: w, height: 22), flipped: false) { rect in
@@ -271,10 +276,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func updateButton() {
         guard let button = statusItem.button else { return }
-        let claude5h = isStale(claudeAt) ? nil : live(claude?.fiveHour?.utilization, claude?.fiveHour?.resetDate)
-        let gpt5h = isStale(codexAt) ? nil : live(codex?.rateLimit?.primaryWindow?.usedPercent,
-                                                  codex?.rateLimit?.primaryWindow?.resetDate)
-        button.image = stackedImage(top: claude5h, bottom: gpt5h)
+        let fresh = !isStale(claudeAt)
+        let week = fresh ? live(claude?.sevenDay?.utilization, claude?.sevenDay?.resetDate) : nil
+        let fableWin = claude?.fableWeekly
+        let fable = fresh ? live(fableWin?.utilization, fableWin?.resetDate) : nil
+        // Keep the two‑line layout while data is missing/stale so the item doesn't jump.
+        let twoLines = fableWin != nil || claude == nil || !fresh
+        button.image = stackedImage(top: week, bottom: fable, twoLines: twoLines)
 
         func describe(_ pct: Double?, _ reset: Date?) -> String {
             guard let pct else { return "—" }
@@ -282,10 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             if let reset { s += ", resets \(relative(reset))" }
             return s
         }
-        var tip = "Claude 5h: " + describe(claude5h, claude?.fiveHour?.resetDate)
-        if codexLoggedIn {
-            tip += "\nChatGPT 5h: " + describe(gpt5h, codex?.rateLimit?.primaryWindow?.resetDate)
-        }
+        var tip = "Claude week: " + describe(week, claude?.sevenDay?.resetDate)
+        if fableWin != nil { tip += "\nClaude week · Fable: " + describe(fable, fableWin?.resetDate) }
         button.toolTip = tip
     }
 
@@ -304,8 +310,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let u = claude {
             addWindow("claude5h", "Session (5h)", u.fiveHour?.utilization, u.fiveHour?.resetDate, windowSeconds: 5 * 3600)
             addWindow("claude7d", "Week · all models", u.sevenDay?.utilization, u.sevenDay?.resetDate, windowSeconds: 7 * 86400)
-            if let o = u.sevenDayOpus, o.utilization != nil { addWindow("claude7dOpus", "Week · Opus", o.utilization, o.resetDate, windowSeconds: 7 * 86400) }
-            if let s = u.sevenDaySonnet, s.utilization != nil { addWindow("claude7dSonnet", "Week · Sonnet", s.utilization, s.resetDate, windowSeconds: 7 * 86400) }
+            for scoped in u.weeklyScoped {
+                addWindow("claude7d\(scoped.model)", "Week · \(scoped.model)", scoped.window.utilization,
+                          scoped.window.resetDate, windowSeconds: 7 * 86400)
+            }
+            let scopedNames = Set(u.weeklyScoped.map { $0.model.lowercased() })
+            if let o = u.sevenDayOpus, o.utilization != nil, !scopedNames.contains("opus") { addWindow("claude7dOpus", "Week · Opus", o.utilization, o.resetDate, windowSeconds: 7 * 86400) }
+            if let s = u.sevenDaySonnet, s.utilization != nil, !scopedNames.contains("sonnet") { addWindow("claude7dSonnet", "Week · Sonnet", s.utilization, s.resetDate, windowSeconds: 7 * 86400) }
             if let x = u.extraUsage, x.isEnabled == true {
                 let t = String(format: "Extra usage: %.2f / %.2f %@ (%d%%)",
                                x.usedCredits ?? 0, x.monthlyLimit ?? 0, x.currency ?? "USD",
@@ -441,6 +452,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let w = claude?.sevenDay, let p = w.utilization { pace.record("claude7d", percent: p, resetAt: w.resetDate) }
         if let w = claude?.sevenDayOpus, let p = w.utilization { pace.record("claude7dOpus", percent: p, resetAt: w.resetDate) }
         if let w = claude?.sevenDaySonnet, let p = w.utilization { pace.record("claude7dSonnet", percent: p, resetAt: w.resetDate) }
+        for scoped in claude?.weeklyScoped ?? [] {
+            if let p = scoped.window.utilization {
+                pace.record("claude7d\(scoped.model)", percent: p, resetAt: scoped.window.resetDate)
+            }
+        }
         if let w = codex?.rateLimit?.primaryWindow, let p = w.usedPercent { pace.record("gpt5h", percent: p, resetAt: w.resetDate) }
         if let w = codex?.rateLimit?.secondaryWindow, let p = w.usedPercent { pace.record("gpt7d", percent: p, resetAt: w.resetDate) }
     }

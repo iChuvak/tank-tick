@@ -14,11 +14,11 @@
 
 ## What you get
 
-**Menu bar** — two small stacked numbers: Claude 5‑hour window on top, ChatGPT 5‑hour window below. Muted green / amber / red by usage. If Codex isn't logged in, only the Claude number is shown.
+**Menu bar** — two small stacked numbers: Claude weekly limit (all models) on top, Claude weekly · Fable below. Muted green / amber / red by usage. Accounts without a Fable cap show the weekly number alone. ChatGPT is in the dropdown only.
 
 **Dropdown**
 
-- Claude: session (5h), week (all models), week · Opus, week · Sonnet, extra usage — each as a progress bar with reset countdown
+- Claude: session (5h), week (all models), per‑model weekly caps such as week · Fable (from the API's `limits` array), extra usage — each as a progress bar with reset countdown
 - ChatGPT · Codex: session (5h), week
 - **Forecast** under each window: *"At current pace: ~71% at reset · fits"* or *"At current pace: 100% by ~15:05"* — recent consumption extrapolated to the end of the window. "Recent" scales with the window: the last 30 minutes for a 5‑hour window, the last 6 hours for a weekly one (so one busy half hour doesn't predict a blown week). Shows *"No recent usage · ~42% at reset"* when nothing was consumed lately and *"Forecast available in ~8 min"* until enough samples exist (15 min for 5h windows, 3 h for weekly). It extrapolates observed consumption; it does not predict what you'll do next.
 - **Last 7 days** — one line with the week's peak 5‑hour usage and when it happened

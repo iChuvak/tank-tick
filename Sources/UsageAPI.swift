@@ -4,6 +4,10 @@ struct UsageWindow: Decodable {
     let utilization: Double?      // percent, 0...100
     let resetsAt: String?
 
+    init(utilization: Double?, resetsAt: String?) {
+        self.utilization = utilization; self.resetsAt = resetsAt
+    }
+
     var resetDate: Date? {
         guard let s = resetsAt else { return nil }
         let f1 = ISO8601DateFormatter()
@@ -23,12 +27,68 @@ struct ExtraUsage: Decodable {
     let currency: String?
 }
 
+/// One entry of the newer `limits` array (late 2026). Per‑model weekly caps such
+/// as Fable live only here: `kind == "weekly_scoped"`, model name in
+/// `scope.model.display_name`, usage in `percent` (0–100). Every field is
+/// decoded leniently — an unexpected shape must never break the whole response.
+struct UsageLimit: Decodable {
+    let kind: String?
+    let group: String?
+    let percent: Double?
+    let resetsAt: String?
+    let modelName: String?
+    let isActive: Bool?
+
+    private enum K: String, CodingKey { case kind, group, percent, resetsAt, scope, isActive }
+    private enum ScopeK: String, CodingKey { case model }
+    private enum ModelK: String, CodingKey { case displayName }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        group = try? c.decodeIfPresent(String.self, forKey: .group)
+        percent = try? c.decodeIfPresent(Double.self, forKey: .percent)
+        resetsAt = try? c.decodeIfPresent(String.self, forKey: .resetsAt)
+        isActive = try? c.decodeIfPresent(Bool.self, forKey: .isActive)
+        let scope = try? c.nestedContainer(keyedBy: ScopeK.self, forKey: .scope)
+        let model = try? scope?.nestedContainer(keyedBy: ModelK.self, forKey: .model)
+        modelName = (try? model?.decodeIfPresent(String.self, forKey: .displayName)) ?? nil
+    }
+
+    var window: UsageWindow { UsageWindow(utilization: percent, resetsAt: resetsAt) }
+}
+
 struct UsageResponse: Decodable {
     let fiveHour: UsageWindow?
     let sevenDay: UsageWindow?
     let sevenDayOpus: UsageWindow?
     let sevenDaySonnet: UsageWindow?
     let extraUsage: ExtraUsage?
+    let limits: [UsageLimit]?
+
+    private enum K: String, CodingKey { case fiveHour, sevenDay, sevenDayOpus, sevenDaySonnet, extraUsage, limits }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        fiveHour = try? c.decodeIfPresent(UsageWindow.self, forKey: .fiveHour)
+        sevenDay = try? c.decodeIfPresent(UsageWindow.self, forKey: .sevenDay)
+        sevenDayOpus = try? c.decodeIfPresent(UsageWindow.self, forKey: .sevenDayOpus)
+        sevenDaySonnet = try? c.decodeIfPresent(UsageWindow.self, forKey: .sevenDaySonnet)
+        extraUsage = try? c.decodeIfPresent(ExtraUsage.self, forKey: .extraUsage)
+        limits = try? c.decodeIfPresent([UsageLimit].self, forKey: .limits)
+    }
+
+    /// Per‑model weekly caps from `limits` (e.g. Fable), in API order.
+    var weeklyScoped: [(model: String, window: UsageWindow)] {
+        (limits ?? []).compactMap { l in
+            guard l.kind == "weekly_scoped", let m = l.modelName, l.percent != nil else { return nil }
+            return (model: m, window: l.window)
+        }
+    }
+
+    var fableWeekly: UsageWindow? {
+        weeklyScoped.first { $0.model.lowercased() == "fable" }?.window
+    }
 }
 
 enum UsageError: LocalizedError {
@@ -59,7 +119,7 @@ enum UsageAPI {
         req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("TankTick/1.3", forHTTPHeaderField: "User-Agent")
+        req.setValue("TankTick/1.4", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { data, resp, err in
             if let err { completion(.failure(UsageError.network(err.localizedDescription))); return }
