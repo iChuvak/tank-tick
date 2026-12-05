@@ -12,7 +12,7 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 echo "→ Compiling…"
 swiftc -O \
   -target "$(uname -m)-apple-macos12.0" \
-  -framework AppKit -framework ServiceManagement -framework UserNotifications \
+  -framework AppKit -framework ServiceManagement -framework UserNotifications -framework Network -framework CryptoKit \
   -o "$OUT/Contents/MacOS/$APP" \
   Sources/*.swift
 

@@ -103,7 +103,7 @@ enum UsageError: LocalizedError {
         switch self {
         case .tokenExpired: return "Token expired and could not be refreshed. Sign in again in the CLI."
         case .refreshFailed(let c): return "Token refresh failed (HTTP \(c)). Sign in again in the CLI."
-        case .claudeTokenExpired: return "Claude token expired. Run `claude` once — it refreshes the token."
+        case .claudeTokenExpired: return "Claude Code token expired. Use “Sign in with Claude…” below to stay signed in."
         case .rateLimited:  return "Rate limited (429). Backing off and retrying later."
         case .http(let c):  return "Server error: HTTP \(c)"
         case .network(let m): return "Network error: \(m)"
@@ -114,12 +114,17 @@ enum UsageError: LocalizedError {
 enum UsageAPI {
     static let endpoint = URL(string: "https://api.anthropic.com/api/oauth/usage")!
 
+    static func fetch(token: String, completion: @escaping (Result<UsageResponse, Error>) -> Void) {
+        fetch(creds: Credentials(accessToken: token, refreshToken: nil, expiresAt: nil,
+                                 subscriptionType: nil, raw: [:], rootRaw: [:]), completion: completion)
+    }
+
     static func fetch(creds: Credentials, completion: @escaping (Result<UsageResponse, Error>) -> Void) {
         var req = URLRequest(url: endpoint, timeoutInterval: 20)
         req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("TankTick/1.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("TankTick/1.5", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { data, resp, err in
             if let err { completion(.failure(UsageError.network(err.localizedDescription))); return }

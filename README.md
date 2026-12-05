@@ -45,32 +45,36 @@ On first launch:
 
 - macOS asks whether `security` may read the Keychain item — click **Always Allow**
 - allow notifications if you want the 80/95% alerts
+- click **Sign in with Claude…** in the menu once: the browser opens claude.ai, you approve, and Tank Tick keeps its own login from then on (no need to keep running `claude`)
 - enable **Launch at login** from the menu (do this after copying to `/Applications`)
 
 No Xcode project, no dependencies — `build.sh` compiles the sources with `swiftc`, assembles the `.app`, renders the icon and ad‑hoc signs it.
 
 ## How it works & caveats
 
-The app does not have its own login. It reuses the OAuth sessions the official CLIs already keep on your Mac and calls the same usage endpoints those CLIs call:
+**Claude** — Tank Tick signs in to claude.ai on its own (**Sign in with Claude…**): the same OAuth flow Claude Code uses (public client id, PKCE, redirect to a localhost port), asking only for the `user:profile` scope — enough to read usage, not enough to run models or create API keys. The token pair lives in the app's own Keychain item `TankTick-credentials` and is refreshed by the app 10 minutes before it expires. Until you sign in, or if that sign‑in stops working, the app falls back to Claude Code's login — which only lasts while you use `claude` regularly, because only Claude Code may refresh its own token (refresh tokens rotate; refreshing it from here would sign Claude Code out). Claude Code's credential is only ever read, never written. **Sign out of Claude (Tank Tick)** deletes the app's own login.
+
+**ChatGPT** — reuses the Codex CLI's login. Summary of sources:
 
 | | Credentials | Endpoint |
 |---|---|---|
-| Claude | Keychain item `Claude Code-credentials` (fallback `~/.claude/.credentials.json`) | `api.anthropic.com/api/oauth/usage` |
+| Claude | own Keychain item `TankTick-credentials`; fallback: Claude Code's `Claude Code-credentials` (read‑only) | `api.anthropic.com/api/oauth/usage` |
 | ChatGPT | `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`) | `chatgpt.com/backend-api/wham/usage` |
 
 Tokens are only ever sent to Anthropic / OpenAI hosts. Nothing is sent anywhere else; history and recent pace samples are local JSON files in `~/Library/Application Support/TankTick/`.
 
-**Token refresh.** The app never writes Claude Code's credential: it only reads it, and Claude Code refreshes its own token whenever you use it. If the token has expired the menu says so — run `claude` once. For Codex, an expired access token is refreshed with the CLI's own OAuth client and written back to `auth.json`. If data can't be refreshed, the section header shows *"data from HH:MM"* and the menu bar number turns into a dash after 15 minutes, so stale numbers never pass as current.
+**Token refresh.** Tank Tick refreshes only tokens it owns: its own Claude sign‑in, and Codex's `auth.json` (written back so the Codex CLI keeps working). If data can't be refreshed, the section header shows *"data from HH:MM"* and the menu bar number turns into a dash after 15 minutes, so stale numbers never pass as current.
 
 **Polling.** Every 5 minutes, doubling up to 30 minutes after a 429; also on menu open (if data is older than a minute) and right after waking from sleep. The usage endpoints rate‑limit aggressively, so the app stays conservative.
 
-**Caveats.** These endpoints and OAuth client ids are not publicly documented; Anthropic or OpenAI may change or restrict them at any time, which would break this app (and the other community tools that use them). The ChatGPT numbers are the limits your ChatGPT plan grants to Codex — the app cannot read the ChatGPT web app's own counters. Use at your own discretion.
+**Caveats.** These endpoints and OAuth client ids are not publicly documented (Tank Tick's own Claude sign‑in uses Claude Code's client id, as other community tools do); Anthropic or OpenAI may change or restrict them at any time, which would break this app (and the other community tools that use them). The ChatGPT numbers are the limits your ChatGPT plan grants to Codex — the app cannot read the ChatGPT web app's own counters. Use at your own discretion.
 
 ## Layout
 
 ```
 Sources/
-  Credentials.swift   Claude Code token: Keychain read (read-only)
+  OwnLogin.swift      Tank Tick's own Claude sign-in: browser OAuth + PKCE, localhost callback, own Keychain item, refresh
+  Credentials.swift   Claude Code token: Keychain read (read-only fallback)
   UsageAPI.swift      Anthropic usage endpoint
   CodexAPI.swift      Codex auth.json, ChatGPT usage endpoint, token refresh
   History.swift       daily peak storage (30 days)

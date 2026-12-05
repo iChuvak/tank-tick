@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var claude: UsageResponse?
     private var claudeError: String?
     private var claudeAt: Date?
+    private var ownSignedIn = OwnLogin.isSignedIn
+    private var signingIn = false
     private var claudePlan: String?
 
     // Codex / ChatGPT
@@ -121,15 +123,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Read‑only: the app never refreshes or rewrites Claude Code's credential.
-    /// Writing the Keychain item back (to persist a refreshed token) can leave
-    /// Claude Code itself unable to sign in — a rotated refresh token, or an
-    /// item rewritten under a different ACL/account. Claude Code refreshes its
-    /// own token whenever it runs; we just pick up whatever it stored.
+    /// Claude: Tank Tick's own sign‑in first (OwnLogin — its own token pair,
+    /// refreshed by the app), Claude Code's login as a fallback. Claude Code's
+    /// credential is only ever read, never refreshed or rewritten: refresh
+    /// tokens rotate, so refreshing it here would sign Claude Code out.
     private func fetchClaude(allowRefresh: Bool, completion: @escaping (Result<UsageResponse, Error>) -> Void) {
+        // Plan label comes from Claude Code's record when it's readable (even if expired).
+        if let p = (try? CredentialsReader.load())?.subscriptionType { claudePlan = p }
+
+        guard ownSignedIn else { fetchWithClaudeCode(completion); return }
+        OwnLogin.validToken { [weak self] r in
+            switch r {
+            case .failure(let e): self?.fallback(ownError: e, completion)
+            case .success(let token):
+                UsageAPI.fetch(token: token) { result in
+                    guard case .failure(let e) = result, case UsageError.tokenExpired = e else {
+                        completion(result); return
+                    }
+                    // 401 with a token we thought valid: force one refresh, retry once.
+                    OwnLogin.validToken(force: true) { r2 in
+                        switch r2 {
+                        case .success(let t2): UsageAPI.fetch(token: t2, completion: completion)
+                        case .failure(let e2): self?.fallback(ownError: e2, completion)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Own sign‑in failed: use Claude Code's login if it still works, otherwise
+    /// report the own sign‑in problem (that's the one the user can fix in the menu).
+    private func fallback(ownError: Error, _ completion: @escaping (Result<UsageResponse, Error>) -> Void) {
+        fetchWithClaudeCode { r in
+            if case .failure = r { completion(.failure(ownError)) } else { completion(r) }
+        }
+    }
+
+    private func fetchWithClaudeCode(_ completion: @escaping (Result<UsageResponse, Error>) -> Void) {
         let creds: Credentials
         do { creds = try CredentialsReader.load() } catch { completion(.failure(error)); return }
-        claudePlan = creds.subscriptionType
         if creds.isExpired { completion(.failure(UsageError.claudeTokenExpired)); return }
         UsageAPI.fetch(creds: creds) { result in
             if case .failure(let e) = result, case UsageError.tokenExpired = e {
@@ -354,6 +387,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(action("Refresh now", #selector(refresh), key: "r"))
         menu.addItem(action("Open Claude usage page", #selector(openClaudeUsage)))
         menu.addItem(action("Open ChatGPT usage page", #selector(openChatGPTUsage)))
+        if signingIn {
+            menu.addItem(disabled("Waiting for sign‑in in your browser…"))
+        } else if !ownSignedIn {
+            menu.addItem(action("Sign in with Claude…", #selector(signInClaude)))
+        } else {
+            if claudeError != nil { menu.addItem(action("Sign in again with Claude…", #selector(signInClaude))) }
+            menu.addItem(action("Sign out of Claude (Tank Tick)", #selector(signOutClaude)))
+        }
 
         if #available(macOS 13.0, *) {
             let on = SMAppService.mainApp.status == .enabled
@@ -538,6 +579,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func openClaudeUsage() {
         NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!)
+    }
+
+    @objc private func signInClaude() {
+        signingIn = true
+        rebuildMenuIfPossible()
+        OwnLogin.signIn { [weak self] r in
+            guard let self else { return }
+            self.signingIn = false
+            switch r {
+            case .success:
+                self.ownSignedIn = true
+                self.claudeError = nil
+                self.refresh()
+            case .failure(let e):
+                self.claudeError = e.localizedDescription
+                self.rebuildMenuIfPossible()
+            }
+        }
+    }
+
+    @objc private func signOutClaude() {
+        OwnLogin.signOut()
+        ownSignedIn = OwnLogin.isSignedIn
+        refresh()
     }
 
     @objc private func openChatGPTUsage() {
